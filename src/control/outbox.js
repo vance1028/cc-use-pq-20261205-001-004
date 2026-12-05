@@ -17,6 +17,7 @@ export function createCommand(tx, zone, operation, action, signal, state, now) {
     session: operation.id,
     device: signal.id,
     generation: signal.generation,
+    profile: signal.profile ?? 'modern',
     ordinal,
     action,
     status: 'queued',
@@ -29,6 +30,18 @@ export function createCommand(tx, zone, operation, action, signal, state, now) {
     acknowledgement: null,
     resolvedAt: null,
   };
+  if (command.profile === 'legacy') {
+    // The old controller has no command identities. Attribution is the
+    // counter transition observed after this delivery; baselineCounter is the
+    // newest switch counter the gateway had seen before the command went out.
+    command.legacy = {
+      baselineCounter: null,
+      baselineAt: null,
+      confirmedCounter: null,
+      confirmedAt: null,
+      verdict: null,
+    };
+  }
   if (action === 'start') {
     command.program = operation.program;
     command.durationMs = operation.durationMs;
@@ -66,8 +79,17 @@ export function deliver(tx, zone, operation, device, binding, now) {
   }
   command.status = 'delivered';
   command.attempt += 1;
+  const firstDelivery = command.firstDeliveredAt === null;
   command.firstDeliveredAt ??= now;
   command.nextDeliveryAt = now + zone.retryMs;
+  if (firstDelivery && command.profile === 'legacy' && command.legacy) {
+    const stream = tx.get('device', command.device);
+    const counter = stream?.sample && Number.isSafeInteger(stream.sample.counter)
+      ? stream.sample.counter
+      : null;
+    command.legacy.baselineCounter = counter;
+    command.legacy.baselineAt = now;
+  }
   tx.put('command', command.id, command);
   tx.record('command_delivered', now, {
     zone: command.zone, session: command.session, device: command.device, commandId: command.id,
@@ -139,6 +161,7 @@ export function commandView(command) {
     action: command.action,
     device: command.device,
     generation: command.generation,
+    profile: command.profile ?? 'modern',
     ordinal: command.ordinal,
     status: command.status,
     expiresAt: command.expiresAt,
@@ -147,5 +170,6 @@ export function commandView(command) {
     acknowledgedAt: command.acknowledgedAt,
     rejectionReason: command.acknowledgement?.reason ?? null,
     resolution: command.resolution ?? null,
+    legacy: command.legacy ? { ...command.legacy } : null,
   };
 }

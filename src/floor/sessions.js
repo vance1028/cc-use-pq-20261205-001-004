@@ -1,10 +1,13 @@
 import { absent, conflict } from '../wire/values.js';
 import { zoneSignals } from './devices.js';
 import { admissionReasons, operationReasons } from './interlocks.js';
-import { hold } from './incidents.js';
+import { annotateHold, hold } from './incidents.js';
 import {
   commandView, confirmsPhysicalState, createCommand, expireCommand, loadCommand,
 } from '../control/outbox.js';
+import {
+  evaluateLegacyStart, evaluateLegacyStop, legacyDiagnostics,
+} from './legacy.js';
 
 export function loadFloor(tx, zone) {
   return tx.get('zone', zone.id) ?? {
@@ -71,6 +74,9 @@ export function start(tx, zone, state, input, actor, now) {
     requestedAt: now, changedAt: now, startedAt: null, endedAt: null, runDueAt: null,
     commandId: null, startedBy: null, outcome: null, stop: null,
     controllerGeneration: signals.controller.generation,
+    controllerProfile: signals.controller.profile ?? 'modern',
+    legacyVerdict: null,
+    legacyVerdictTrail: [],
   };
   const command = createCommand(tx, zone, session, 'start', signals.controller, state, now);
   session.commandId = command.id;
@@ -122,8 +128,71 @@ export function requestStop(tx, zone, state, session, now, note, actor) {
   return sessionView(tx, session);
 }
 
+function recordLegacyVerdict(tx, session, command, verdict, now) {
+  session.legacyVerdict = { ...verdict, at: now };
+  if (command?.legacy) {
+    command.legacy.verdict = verdict.ok ? 'confirmed' : verdict.code;
+    tx.put('command', command.id, command);
+  }
+  const key = JSON.stringify({
+    code: verdict.code,
+    baseline: verdict.baselineCounter ?? null,
+    counter: verdict.observedCounter ?? verdict.observed?.counter ?? null,
+  });
+  if (session.legacyVerdictKey !== key) {
+    session.legacyVerdictKey = key;
+    const trail = Array.isArray(session.legacyVerdictTrail) ? session.legacyVerdictTrail : [];
+    trail.push({
+      code: verdict.code, at: now, ok: Boolean(verdict.ok),
+      baselineCounter: verdict.baselineCounter ?? null,
+      observedCounter: verdict.observedCounter ?? verdict.observed?.counter ?? null,
+    });
+    session.legacyVerdictTrail = trail.slice(-12);
+    tx.record('legacy_attribution', now, {
+      zone: session.zone, session: session.id, commandId: command?.id ?? null,
+      action: command?.action ?? null, verdict,
+    });
+  }
+  tx.put('session', session.id, session);
+}
+
+function confirmLegacyStart(tx, session, command, verdict, now) {
+  command.legacy.confirmedCounter = verdict.observedCounter;
+  command.legacy.confirmedAt = now;
+  command.legacy.verdict = 'confirmed';
+  tx.put('command', command.id, command);
+  tx.record('legacy_start_confirmed', now, {
+    zone: command.zone, session: command.session, device: command.device,
+    commandId: command.id, ordinal: command.ordinal, program: command.program,
+    baselineCounter: verdict.baselineCounter, counter: verdict.observedCounter,
+    observedAt: verdict.observed.observedAt,
+  });
+  expireCommand(tx, command, now, 'running_confirmed');
+  return verdict.observed.observedAt ?? now;
+}
+
+function markRunning(tx, session, command, now, startObservedAt = null) {
+  session.startedAt = now;
+  session.runDueAt = Math.min(now, startObservedAt ?? now) + session.durationMs;
+  session.startedBy = command.id;
+  transition(tx, session, 'running', now, { dueAt: session.runDueAt });
+  if (now >= session.runDueAt) {
+    return true;
+  }
+  return false;
+}
+
 function settleStop(tx, zone, state, session, command, signals, now) {
-  if (confirmsPhysicalState(command, signals.controller) && now < command.expiresAt) {
+  const legacy = session.controllerProfile === 'legacy' && command.profile === 'legacy';
+  if (legacy) {
+    const verdict = evaluateLegacyStop(command, signals.controller);
+    recordLegacyVerdict(tx, session, command, verdict, now);
+    if (verdict.ok && now < command.expiresAt) {
+      const outcome = session.startedAt === null ? 'start_interrupted' : 'stopped';
+      finish(tx, state, session, command, now, outcome, 'legacy_idle_confirmed');
+      return;
+    }
+  } else if (confirmsPhysicalState(command, signals.controller) && now < command.expiresAt) {
     const outcome = session.startedAt === null ? 'start_interrupted' : 'stopped';
     finish(tx, state, session, command, now, outcome, 'idle_confirmed');
     return;
@@ -137,7 +206,15 @@ function settleStop(tx, zone, state, session, command, signals, now) {
     reason = 'stop_confirmation_timeout';
   }
   if (reason) {
-    hold(tx, zone, state, now, reason, { ...command, expiresAt: Math.max(command.expiresAt, session.stop.priorExpiry) });
+    const details = legacy
+      ? {
+          ...legacyDiagnostics(signals, command, session.legacyVerdict),
+          verdictTrail: session.legacyVerdictTrail ?? [],
+        }
+      : null;
+    hold(tx, zone, state, now, reason,
+      { ...command, expiresAt: Math.max(command.expiresAt, session.stop.priorExpiry) },
+      session.id, details);
     finish(tx, state, session, command, now, 'unconfirmed', reason);
   }
 }
@@ -145,6 +222,13 @@ function settleStop(tx, zone, state, session, command, signals, now) {
 function checkIdle(tx, zone, state, signals, now) {
   if (signals.controller.status === 'fresh' && signals.controller.sample.mode === 'running') {
     hold(tx, zone, state, now, 'uncommanded_run');
+    return;
+  }
+  if (state.incident && signals.controller.profile === 'legacy' && signals.controller.counterReset) {
+    annotateHold(tx, state, {
+      counterReset: signals.controller.counterReset,
+      legacy: legacyDiagnostics(signals, null, state.incident.diagnostics?.verdict ?? null),
+    }, now);
   }
 }
 
@@ -189,14 +273,26 @@ export function reconcile(tx, zone, state, now) {
     }
     return;
   }
-  if (session.phase === 'starting' && confirmsPhysicalState(command, signals.controller)) {
-    session.startedAt = now;
-    session.runDueAt = Math.min(now, command.acknowledgement.observedAt) + session.durationMs;
-    session.startedBy = command.id;
-    expireCommand(tx, command, now, 'running_confirmed');
-    transition(tx, session, 'running', now, { dueAt: session.runDueAt });
-    if (now >= session.runDueAt) {
-      requireStop(tx, zone, state, session, signals, now, 'scheduled_end');
+  if (session.phase === 'starting') {
+    if (session.controllerProfile === 'legacy' && command.profile === 'legacy') {
+      const verdict = evaluateLegacyStart(command, signals.controller);
+      recordLegacyVerdict(tx, session, command, verdict, now);
+      if (verdict.ok) {
+        const observedAt = confirmLegacyStart(tx, session, command, verdict, now);
+        const dueNow = markRunning(tx, session, command, now, observedAt);
+        if (dueNow) {
+          requireStop(tx, zone, state, session, signals, now, 'scheduled_end');
+        }
+      }
+      return;
+    }
+    if (confirmsPhysicalState(command, signals.controller)) {
+      const startObservedAt = command.acknowledgement?.observedAt ?? now;
+      expireCommand(tx, command, now, 'running_confirmed');
+      const dueNow = markRunning(tx, session, command, now, startObservedAt);
+      if (dueNow) {
+        requireStop(tx, zone, state, session, signals, now, 'scheduled_end');
+      }
     }
   }
 }

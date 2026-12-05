@@ -10,9 +10,10 @@
 npm test
 npm run build
 npm run acceptance
+npm run drill
 ```
 
-验收命令在临时目录建立网关库、设备队列和本地 HTTP 服务，实际执行配对、开场、门磁变化、重开数据库、停场确认和交班查询。正常服务启动方式如下。
+验收命令在临时目录建立网关库、设备队列和本地 HTTP 服务，实际执行配对、开场、门磁变化、重开数据库、停场确认和交班查询。`npm run drill` 用一台合成的旧代计数播放器演练三幕：确已执行但应答丢失后凭计数跃迁确认本次开场；读到相同节目却来自旧动作时拒绝归到重试场次；检修发现旧机重启计数清零后，按证据解除留置并继续下一场。正常服务启动方式如下。
 
 ```sh
 npm start -- --layout samples/layout.json --credentials /path/to/local-credentials.json --database var/venue.sqlite
@@ -42,5 +43,13 @@ npm start -- --layout samples/layout.json --credentials /path/to/local-credentia
 | 工作人员 | GET /v1/handoff | 必填毫秒参数 `from`、`to`，可选 `zone` |
 
 主管可办理值班员操作。观察员有工作人员查询权限。设备凭据只能用于本设备，控制器单独具有取令能力。API 细节和节点端启动方式见 [现场设备协议](docs/protocol.md)。
+
+## 两代播放器同馆运行
+
+布局中每个控制器用设备项的 `profile` 声明协议代际：缺省 `modern` 维持原有“每条动作带指令编号（`commandId`）+ 回执”契约；`legacy` 用于只上报当前节目、运行模式和上电以来切换计数的旧机。`samples/layout.json` 是两个新机舱的基础示例；`samples/layout-mixed.json` 给出两代混用的布局——`reef`、`village` 为新机，`tour`（流动展演舱）为旧计数播放器。两代可在不同舱位同时运行，接口与开停场流程不变，`npm run drill` 即以该混合布局演练。
+
+旧机没有指令编号，网关在指令首次交付时记录计数基线，只有新鲜的 `running` 样本节目匹配且计数越过基线，才把本次开场归到对应场次；相同节目但计数未跃迁（或回退到旧值）的读数属于旧动作或重启清零，不会确认重试场次，而是保留判定轨迹、按既有超时进入安全留置。旧机重启导致计数回退时会记录 `legacy_counter_reset` 并标注留置诊断；主管重新配对新 `boot` 后，值班员接手、主管按新的空舱/门闭/待机证据清留置，即可继续接待下一场。值班员可在布局中调整 `startTimeoutMs`/`stopTimeoutMs` 缩短待核期限，也可随时停场；证据充分时旧机开场与新机一样正常转为播放中。
+
+## 交班窗口
 
 交班窗口按网关记录时间采用左闭右开区间，最长 12 小时。请求、运行、结束分别归入发生转换的窗口。已确认运行时长取运行确认到最早的停场请求或计划结束时刻；未确认场次另计。报告中的当前舱况取查询当时的同一数据库读快照，`eventThrough` 对应该次读快照的事件上界。

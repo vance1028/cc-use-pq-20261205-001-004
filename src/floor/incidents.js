@@ -1,16 +1,21 @@
 import { absent, conflict } from '../wire/values.js';
 import { clearReasons } from './interlocks.js';
 
-export function hold(tx, zone, floor, now, reason, command = null, session = floor.current) {
+export function hold(tx, zone, floor, now, reason, command = null, session = floor.current, details = null) {
   if (floor.incident) {
     if (command && command.expiresAt > floor.incident.fencedUntil) {
       floor.incident.fencedUntil = command.expiresAt;
+      tx.put('incident', floor.incident.id, floor.incident);
+    }
+    if (details) {
+      floor.incident.diagnostics = { ...(floor.incident.diagnostics ?? {}), ...details };
       tx.put('incident', floor.incident.id, floor.incident);
     }
     return floor.incident;
   }
   const id = `hold-${tx.record('safety_hold_opened', now, {
     zone: zone.id, session, reason, commandId: command?.id ?? null,
+    details,
   })}`;
   floor.incident = {
     id, zone: zone.id, session, reason, openedAt: now,
@@ -18,9 +23,29 @@ export function hold(tx, zone, floor, now, reason, command = null, session = flo
     fencedUntil: command?.expiresAt ?? now,
     acknowledgement: null,
     cleared: null,
+    diagnostics: details ?? null,
   };
   tx.put('incident', id, floor.incident);
   return floor.incident;
+}
+
+export function annotateHold(tx, floor, patch, now) {
+  const incident = floor.incident;
+  if (!incident) {
+    return null;
+  }
+  const next = { ...(incident.diagnostics ?? {}), ...patch };
+  const signature = JSON.stringify(next);
+  if (incident.diagnosticsSignature === signature) {
+    return incident;
+  }
+  incident.diagnostics = next;
+  incident.diagnosticsSignature = signature;
+  tx.put('incident', incident.id, incident);
+  tx.record('safety_hold_diagnosed', now, {
+    zone: incident.zone, session: incident.session, id: incident.id, patch,
+  });
+  return incident;
 }
 
 export function acknowledgeHold(tx, zone, floor, now, id, note, actor) {

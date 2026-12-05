@@ -6,10 +6,19 @@ import {
 export const ROLES = ['controller', 'occupancy', 'guard'];
 
 function deviceEntry(device, path) {
-  requiredKeys(device, ['id', 'role'], [], path);
+  requiredKeys(device, ['id', 'role'], ['profile'], path);
+  const role = oneOf(device.role, `${path}.role`, ROLES);
+  let profile = 'modern';
+  if (Object.hasOwn(device, 'profile')) {
+    profile = oneOf(device.profile, `${path}.profile`, ['modern', 'legacy']);
+    if (profile === 'legacy' && role !== 'controller') {
+      invalid(`${path}.profile`, 'the legacy counter protocol is only supported by controller devices');
+    }
+  }
   return {
     id: identifier(device.id, `${path}.id`),
-    role: oneOf(device.role, `${path}.role`, ROLES),
+    role,
+    profile,
   };
 }
 

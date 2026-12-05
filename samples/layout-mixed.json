@@ -1,0 +1,55 @@
+{
+  "venue": "巡展体验站（两代播放器混用）",
+  "futureSkewMs": 40,
+  "historyMs": 90000,
+  "zones": [
+    {
+      "id": "reef",
+      "name": "海底漫游体验舱",
+      "capacity": 4,
+      "freshMs": 2500,
+      "startTimeoutMs": 4000,
+      "stopTimeoutMs": 6000,
+      "retryMs": 250,
+      "maxRunMs": 1800000,
+      "requiresEmptyMaintenanceRelease": true,
+      "devices": [
+        { "id": "reef-panel", "role": "controller" },
+        { "id": "reef-count", "role": "occupancy" },
+        { "id": "reef-door", "role": "guard" }
+      ]
+    },
+    {
+      "id": "village",
+      "name": "数字村落体验舱",
+      "capacity": 7,
+      "freshMs": 1800,
+      "startTimeoutMs": 3500,
+      "stopTimeoutMs": 5000,
+      "retryMs": 300,
+      "maxRunMs": 900000,
+      "requiresEmptyMaintenanceRelease": false,
+      "devices": [
+        { "id": "village-panel", "role": "controller" },
+        { "id": "village-count", "role": "occupancy" },
+        { "id": "village-door", "role": "guard" }
+      ]
+    },
+    {
+      "id": "tour",
+      "name": "流动展演舱（旧代计数播放器）",
+      "capacity": 6,
+      "freshMs": 5000,
+      "startTimeoutMs": 6000,
+      "stopTimeoutMs": 8000,
+      "retryMs": 300,
+      "maxRunMs": 1800000,
+      "requiresEmptyMaintenanceRelease": true,
+      "devices": [
+        { "id": "tour-panel", "role": "controller", "profile": "legacy" },
+        { "id": "tour-count", "role": "occupancy" },
+        { "id": "tour-door", "role": "guard" }
+      ]
+    }
+  ]
+}

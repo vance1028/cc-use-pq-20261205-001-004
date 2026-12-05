@@ -35,13 +35,21 @@ function getDevice(layout, id) {
   return device;
 }
 
+function incidentView(incident) {
+  if (!incident) {
+    return null;
+  }
+  const { diagnosticsSignature, ...view } = incident;
+  return view;
+}
+
 function zoneResult(tx, zone, now) {
   const state = loadFloor(tx, zone);
   return {
     id: zone.id, name: zone.name, capacity: zone.capacity,
     ...displayReadiness(tx, zone, state, now),
     maintenance: state.maintenance,
-    incident: state.incident,
+    incident: incidentView(state.incident),
     currentSession: state.current ? sessionView(tx, getSession(tx, state.current)) : null,
     lastSession: state.lastSession ? sessionView(tx, getSession(tx, state.lastSession)) : null,
   };
@@ -103,7 +111,7 @@ export class ExhibitEdge {
   report(principal, id, body) {
     requireDevice(principal, id);
     const device = getDevice(this.layout, id);
-    const frame = decodeFrame(body, device.role);
+    const frame = decodeFrame(body, device.role, device.profile);
     const zone = getZone(this.layout, device.zone);
     const scope = `frames/${id}/${frame.generation}/${frame.boot}`;
     return this.store.write(tx => tx.once(scope, String(frame.seq), digest(frame), () => {
@@ -191,7 +199,7 @@ export class ExhibitEdge {
     const input = decodeNote(body, 'acknowledge');
     return this.operatorAction(principal, HANDLERS, 'incident_ack', `${id}/${incidentId}`, key, input,
       (tx, now) => this.editZone(tx, zone, now, state =>
-        acknowledgeHold(tx, zone, state, now, incidentId, input, principal.id)));
+        incidentView(acknowledgeHold(tx, zone, state, now, incidentId, input, principal.id))));
   }
 
   clearIncident(principal, id, incidentId, key, body) {
@@ -202,7 +210,7 @@ export class ExhibitEdge {
         if (state.incident?.id !== incidentId) {
           conflict('hold_changed', 'Refresh the zone and identify the current safety hold');
         }
-        return clearHold(tx, zone, state, zoneSignals(tx, zone, now), now, input, principal.id);
+        return incidentView(clearHold(tx, zone, state, zoneSignals(tx, zone, now), now, input, principal.id));
       }));
   }
 

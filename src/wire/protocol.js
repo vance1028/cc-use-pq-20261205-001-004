@@ -9,7 +9,7 @@ export function decodeBatch(value) {
   return list(value.frames, 'batch.frames', 1, MAX_BATCH);
 }
 
-function observation(value, role) {
+function observation(value, role, profile = 'modern') {
   switch (role) {
     case 'guard':
       requiredKeys(value, ['closed'], [], 'frame.data');
@@ -18,6 +18,18 @@ function observation(value, role) {
       requiredKeys(value, ['count'], [], 'frame.data');
       return { count: integer(value.count, 'frame.data.count', 0, 1_000) };
     case 'controller': {
+      if (profile === 'legacy') {
+        // Old-generation players cannot report instruction identities. Their
+        // only telemetry is the current program, mode and the per-boot switch
+        // counter (some firmware also advances it on natural playback end).
+        requiredKeys(value, ['mode', 'program', 'counter'], [], 'frame.data');
+        const mode = oneOf(value.mode, 'frame.data.mode', ['idle', 'running', 'fault']);
+        const program = value.program === null
+          ? null
+          : identifier(value.program, 'frame.data.program');
+        const counter = integer(value.counter, 'frame.data.counter', 0, 1_000_000_000);
+        return { mode, program, counter };
+      }
       requiredKeys(value, ['mode', 'commandId'], [], 'frame.data');
       const mode = oneOf(value.mode, 'frame.data.mode', ['idle', 'running', 'fault']);
       const commandId = value.commandId === null ? null : identifier(value.commandId, 'frame.data.commandId');
@@ -48,9 +60,11 @@ function commandAck(value) {
   };
 }
 
-export function decodeFrame(value, role) {
+export function decodeFrame(value, role, profile = 'modern') {
   requiredKeys(value, ['generation', 'boot', 'seq', 'observedAt', 'kind', 'data'], [], 'frame');
-  const kinds = role === 'controller' ? ['sample', 'ack'] : ['sample'];
+  const kinds = role === 'controller'
+    ? (profile === 'legacy' ? ['sample'] : ['sample', 'ack'])
+    : ['sample'];
   const kind = oneOf(value.kind, 'frame.kind', kinds);
   return {
     generation: integer(value.generation, 'frame.generation', 1),
@@ -58,7 +72,7 @@ export function decodeFrame(value, role) {
     seq: integer(value.seq, 'frame.seq', 1),
     observedAt: integer(value.observedAt, 'frame.observedAt'),
     kind,
-    data: kind === 'sample' ? observation(value.data, role) : commandAck(value.data),
+    data: kind === 'sample' ? observation(value.data, role, profile) : commandAck(value.data),
   };
 }
 

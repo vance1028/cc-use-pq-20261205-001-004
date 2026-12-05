@@ -17,11 +17,12 @@ const schema = `
 `;
 
 class NodeTransaction {
-  constructor(sql, state, role, capacity) {
+  constructor(sql, state, role, capacity, profile = 'modern') {
     this.sql = sql;
     this.state = state;
     this.role = role;
     this.capacity = capacity;
+    this.profile = profile;
   }
 
   binding() {
@@ -44,7 +45,7 @@ class NodeTransaction {
     const seq = this.state.nextSeq;
     const frame = decodeFrame({
       ...binding, seq, observedAt, kind, data,
-    }, this.role);
+    }, this.role, this.profile);
     if (observedAt < this.state.observedAt) {
       conflict('node_clock_reversed', 'Wait for the observation clock to catch up');
     }
@@ -74,10 +75,23 @@ function mediaState() {
   return { mode: 'idle', commandId: null, runningUntil: null, ordinal: 0, lastCommand: null };
 }
 
+function legacyMediaState() {
+  // The old player only remembers the current program, mode and the per-boot
+  // switch counter (which some firmware also advances at natural end).
+  return {
+    mode: 'idle', program: null, counter: 0, runningUntil: null,
+    ordinal: 0, lastCommand: null, lastTickAt: 0,
+  };
+}
+
 export class DeviceSpool {
-  constructor(path, { id, role, capacity = 256 }) {
+  constructor(path, { id, role, profile = 'modern', capacity = 256 }) {
     this.id = identifier(id, 'node.id');
     this.role = oneOf(role, 'node.role', ROLES);
+    this.profile = oneOf(profile, 'node.profile', ['modern', 'legacy']);
+    if (this.profile === 'legacy' && this.role !== 'controller') {
+      conflict('node_profile', 'The legacy counter profile requires a controller spool');
+    }
     this.capacity = integer(capacity, 'node.capacity', 2, 8_192);
     if (path !== ':memory:') {
       mkdirSync(dirname(path), { recursive: true });
@@ -100,11 +114,14 @@ export class DeviceSpool {
       return {
         id: this.id,
         role: this.role,
+        profile: this.profile,
         binding: null,
         nextSeq: 1,
         acknowledged: 0,
         observedAt: 0,
-        media: this.role === 'controller' ? mediaState() : null,
+        media: this.role === 'controller'
+          ? (this.profile === 'legacy' ? legacyMediaState() : mediaState())
+          : null,
       };
     }
     const state = JSON.parse(stored.payload);
@@ -118,7 +135,7 @@ export class DeviceSpool {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const state = this.readState();
-      const result = fn(new NodeTransaction(this.sql, state, this.role, this.capacity));
+      const result = fn(new NodeTransaction(this.sql, state, this.role, this.capacity, this.profile));
       this.sql.save.run(JSON.stringify(state));
       this.db.exec('COMMIT');
       return result;
@@ -147,11 +164,12 @@ export class DeviceSpool {
       }
       tx.sql.reset.run();
       tx.state.binding = binding;
+      tx.state.profile = this.profile;
       tx.state.nextSeq = 1;
       tx.state.acknowledged = 0;
       tx.state.observedAt = 0;
       if (tx.state.media) {
-        tx.state.media = mediaState();
+        tx.state.media = this.profile === 'legacy' ? legacyMediaState() : mediaState();
       }
       return { binding, changed: true, discarded };
     });
@@ -203,15 +221,21 @@ export class DeviceSpool {
     return this.write(tx => ({
       id: this.id,
       role: this.role,
+      profile: this.profile,
       binding: tx.state.binding,
       nextSeq: tx.state.nextSeq,
       acknowledged: tx.state.acknowledged,
       queued: tx.sql.count.get().count,
-      playback: tx.state.media ? {
+      playback: tx.state.media ? (this.profile === 'legacy' ? {
+        mode: tx.state.media.mode,
+        program: tx.state.media.program,
+        counter: tx.state.media.counter,
+        runningUntil: tx.state.media.runningUntil,
+      } : {
         mode: tx.state.media.mode,
         commandId: tx.state.media.commandId,
         runningUntil: tx.state.media.runningUntil,
-      } : null,
+      }) : null,
     }));
   }
 

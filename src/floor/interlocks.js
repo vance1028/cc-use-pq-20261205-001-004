@@ -54,13 +54,25 @@ export function operationReasons(operation, signals, zone) {
     reasons.push('controller_binding_changed');
   }
   if (signals.controller.status === 'fresh') {
-    const { mode, commandId } = signals.controller.sample;
-    if (operation.phase === 'running') {
-      if (mode !== 'running' || commandId !== operation.startedBy) {
-        reasons.push('unexpected_controller_state');
+    const sample = signals.controller.sample;
+    if (operation.controllerProfile === 'legacy') {
+      // Legacy telemetry carries no command id. Attribution is performed by
+      // the counter correlation in floor/legacy.js; here only physical mode
+      // and program consistency are enforced.
+      if (operation.phase === 'running') {
+        if (sample.mode !== 'running' || sample.program !== operation.program) {
+          reasons.push('unexpected_controller_state');
+        }
       }
-    } else if (mode === 'running' && commandId !== operation.commandId) {
-      reasons.push('foreign_run');
+    } else {
+      const { mode, commandId } = sample;
+      if (operation.phase === 'running') {
+        if (mode !== 'running' || commandId !== operation.startedBy) {
+          reasons.push('unexpected_controller_state');
+        }
+      } else if (mode === 'running' && commandId !== operation.commandId) {
+        reasons.push('foreign_run');
+      }
     }
   }
   return reasons;

@@ -1,6 +1,6 @@
 import { conflict, digest, identifier, integer, oneOf, requiredKeys } from '../wire/values.js';
 
-function commandFields(value) {
+export function decodeCommand(value) {
   requiredKeys(value, [
     'id', 'session', 'generation', 'ordinal', 'action', 'expiresAt', 'attempt',
   ], ['program', 'durationMs'], 'command');
@@ -21,6 +21,10 @@ function commandFields(value) {
     conflict('invalid_stop', 'Stop commands cannot carry a program or run duration');
   }
   return command;
+}
+
+function commandFields(value) {
+  return decodeCommand(value);
 }
 
 function advance(media, clock) {

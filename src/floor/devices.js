@@ -60,6 +60,32 @@ export function acceptFrame(tx, device, frame, now, layout) {
   stream.seq = frame.seq;
   stream.observedAt = frame.observedAt;
   if (frame.kind === 'sample' && usable) {
+    if (frame.data && Number.isSafeInteger(frame.data.counter)) {
+      const previousCounter = stream.sample && Number.isSafeInteger(stream.sample.counter)
+        ? stream.sample.counter
+        : null;
+      if (previousCounter !== null && frame.data.counter < previousCounter) {
+        // The per-boot switch counter moved backwards without a new binding:
+        // the old player rebooted and cleared its counter while the gateway
+        // still holds the previous power-on chain. This breaks attribution.
+        stream.counterReset = {
+          from: previousCounter,
+          to: frame.data.counter,
+          at: now,
+          observedAt: frame.observedAt,
+          seq: frame.seq,
+        };
+        tx.record('legacy_counter_reset', now, {
+          zone: device.zone,
+          device: device.id,
+          generation: frame.generation,
+          boot: frame.boot,
+          seq: frame.seq,
+          from: previousCounter,
+          to: frame.data.counter,
+        });
+      }
+    }
     stream.sample = {
       ...frame.data,
       seq: frame.seq,
@@ -89,8 +115,11 @@ export function zoneSignals(tx, zone, now) {
     const sample = stream.sample;
     return [device.role, {
       id: device.id,
+      role: device.role,
+      profile: device.profile ?? 'modern',
       generation: stream.generation,
       sample,
+      counterReset: stream.counterReset ?? null,
       status: !stream.generation ? 'unpaired' : !sample ? 'awaiting_sample' :
         now - sample.at >= zone.freshMs ? 'stale' : 'fresh',
     }];
@@ -106,11 +135,12 @@ export function deviceView(tx, layout, id, now) {
   const stream = physicalStream(tx, id);
   const signal = zoneSignals(tx, zone, now)[device.role];
   return {
-    id, role: device.role, zone: device.zone,
+    id, role: device.role, profile: device.profile ?? 'modern', zone: device.zone,
     generation: stream.generation, boot: stream.boot,
     nextSequence: stream.seq + 1,
     lastObservedAt: stream.observedAt,
     status: signal.status,
     sample: stream.sample,
+    counterReset: stream.counterReset ?? null,
   };
 }
